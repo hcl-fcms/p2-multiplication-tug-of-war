@@ -135,6 +135,20 @@ h2.title{margin:12px 0 6px;font-size:clamp(22px,3vw,31px);line-height:1.25}
   .flag{width:28px;height:56px;margin-left:-14px}
 }
 
+/* 題組管理 */
+.set-panel{margin:14px 0 4px;border:2px dashed rgba(23,42,77,.22);border-radius:16px;padding:12px;background:rgba(255,255,255,.6)}
+.set-item{display:flex;align-items:center;gap:10px;background:#fff;border:1.5px solid rgba(23,42,77,.16);border-radius:14px;padding:10px 12px;margin:8px 0;flex-wrap:wrap}
+.set-item.on{border-color:var(--wine);background:#fdeef0}
+.set-item .sname{font-weight:900;flex:1;min-width:120px}
+.set-item .scount{font-size:12.5px;color:var(--muted);font-weight:800}
+.set-item .btn{padding:8px 12px;font-size:13px;border-radius:12px}
+.set-panel textarea{width:100%;min-height:120px;border:2px solid rgba(23,42,77,.2);border-radius:12px;padding:10px;font:13px/1.5 ui-monospace,monospace;resize:vertical}
+.set-msg{font-size:13.5px;font-weight:800;margin-top:8px}
+.set-msg.ok{color:var(--grass)}
+.set-msg.err{color:var(--wine)}
+.set-help{font-size:12.5px;color:var(--muted);line-height:1.7;margin:6px 0}
+.set-help code{background:var(--cream);border-radius:6px;padding:1px 5px}
+
 .duel{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px;margin:14px 0}
 .player{min-width:0;background:#fff;border:3px solid var(--wine);border-radius:22px;padding:14px;text-align:center}
 .player.right{border-color:var(--blue)}
@@ -211,18 +225,88 @@ function makeQuestion(tables, fixedA){
 
 /* ===================== 狀態 ===================== */
 const SAVE_KEY = "p2_tug_tables_v1";
+const SETS_KEY = "p2_tug_sets_v1";
 const state = {
   tables: [2, 3, 5],
   target: 5,
   hintOn: false,
   soundOn: true,
+  mode: "tables",          /* tables = 乘數表（預設）；set = 自訂題組 */
+  activeSetId: null,
 };
 try { Object.assign(state, JSON.parse(localStorage.getItem(SAVE_KEY) || "{}")); } catch(e){}
+if(state.mode !== "tables" && state.mode !== "set") state.mode = "tables";
 function save(){
   localStorage.setItem(SAVE_KEY, JSON.stringify({
     tables: state.tables, target: state.target,
     hintOn: state.hintOn, soundOn: state.soundOn,
+    mode: state.mode, activeSetId: state.activeSetId,
   }));
+}
+
+/* ===================== 自訂題組（詞表式管理 + JSON 匯入） ===================== */
+function normalizeEntry(e){
+  let a, m;
+  if(Array.isArray(e) && e.length >= 2){ a = e[0]; m = e[1]; }
+  else if(typeof e === "string"){
+    const parts = e.trim().replace(/[×xX*＊]/, "×").split("×");
+    if(parts.length !== 2) return null;
+    a = parts[0]; m = parts[1];
+  }
+  else if(e && typeof e === "object"){ a = e.a; m = e.m; }
+  else return null;
+  a = +a; m = +m;
+  if(!Number.isFinite(a) || !Number.isFinite(m) || a < 1 || a > 10 || m < 1 || m > 10) return null;
+  return { a, m };
+}
+let customSets = [];
+try {
+  const rawSets = JSON.parse(localStorage.getItem(SETS_KEY) || "[]");
+  if(Array.isArray(rawSets)){
+    customSets = rawSets
+      .filter(s => s && typeof s.name === "string" && Array.isArray(s.questions))
+      .map(s => ({
+        id: String(s.id || ("set-" + Date.now() + "-" + Math.floor(Math.random() * 1e5))),
+        name: s.name,
+        questions: s.questions.map(normalizeEntry).filter(Boolean),
+      }))
+      .filter(s => s.questions.length);
+  }
+} catch(e){}
+function saveSets(){ localStorage.setItem(SETS_KEY, JSON.stringify(customSets)); }
+function currentSet(){ return customSets.find(s => s.id === state.activeSetId) || null; }
+function importSets(text){
+  let data;
+  try { data = JSON.parse(text); } catch(e){ return { error: "匯入資料唔係有效嘅 JSON，請檢查格式。" }; }
+  let lists = null;
+  if(Array.isArray(data)) lists = data;
+  else if(data && Array.isArray(data.lists)) lists = data.lists;
+  else if(data && Array.isArray(data.questions)) lists = [data];
+  if(!lists) return { error: "格式不對：需要 {\"lists\":[...]}、題組陣列，或單一題組 {\"name\":...,\"questions\":[...]}。" };
+  let added = 0, qcount = 0, skipped = 0;
+  for(const item of lists){
+    const rawQs = item && (Array.isArray(item.questions) ? item.questions : null);
+    if(!rawQs){ skipped++; continue; }
+    const questions = [];
+    for(const e of rawQs){
+      const q = normalizeEntry(e);
+      if(q) questions.push(q); else skipped++;
+    }
+    if(!questions.length){ skipped++; continue; }
+    const name = (typeof item.name === "string" && item.name.trim()) ? item.name.trim() : "自訂題組";
+    customSets.push({
+      id: "set-" + Date.now() + "-" + Math.floor(Math.random() * 1e5),
+      name, questions,
+    });
+    added++; qcount += questions.length;
+  }
+  if(!added) return { error: "搵唔到有效題組：每個題組需要 name 同 questions，每題係 [每份數量, 份數]。" };
+  if(customSets.length > 30) customSets = customSets.slice(-30);
+  saveSets();
+  return { added, qcount, skipped };
+}
+function escapeHtml(s){
+  return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
 }
 const screen = document.getElementById("screen");
 const $ = (id) => document.getElementById(id);
@@ -277,6 +361,21 @@ function renderSetup(){
     <div class="opt-row-label">🏁 戰況長度</div>
     <div class="seg" id="segTarget">${segs}</div>
     <label class="toggle-row"><input type="checkbox" id="hintToggle" ${state.hintOn ? "checked" : ""}> 顯示分組提示圖（份份分明，答題前可睇）</label>
+    <div class="opt-row-label">📚 題目來源</div>
+    <div class="seg" id="segMode">
+      <button class="${state.mode !== "set" ? "on" : ""}" data-mode="tables">乘數表（預設）</button>
+      <button class="${state.mode === "set" ? "on" : ""}" data-mode="set">自訂題組${customSets.length ? "（" + customSets.length + "）" : ""}</button>
+    </div>
+    <div class="set-panel" id="setPanel">
+      <div id="setList"></div>
+      <div class="set-help">匯入格式（JSON）：<code>{"lists":[{"name":"四的乘法","questions":[["4","2"],["4","5"]]}]}</code><br>每題係 <code>["每份數量","份數"]</code>，<code>["4","2"]</code> 即 4 × 2（2 個 4）；亦接受單一題組 <code>{"name":"...","questions":[...]}</code>。</div>
+      <textarea id="importArea" placeholder='{"lists":[{"name":"四的乘法","questions":[["4","2"],["4","5"]]}]}'></textarea>
+      <div class="startbar" style="margin-top:10px">
+        <button class="btn small blue" id="importBtn">📥 匯入題組</button>
+        <button class="btn small ghost" id="sampleBtn">📋 填入示範格式</button>
+      </div>
+      <div class="set-msg" id="importMsg"></div>
+    </div>
     <div class="startbar">
       <button class="btn" id="startBtn" disabled>⚡ 開始雙人即時對決！</button>
     </div>
@@ -305,10 +404,71 @@ function renderSetup(){
     sfx.click(); renderSetup(); save();
   }));
   $("hintToggle").addEventListener("change", (e) => { state.hintOn = e.target.checked; save(); });
+  $("segMode").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-mode]"); if(!b || b.disabled) return;
+    state.mode = b.dataset.mode; sfx.click(); save();
+    $("segMode").querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b));
+    updateCount();
+  });
+  $("importBtn").addEventListener("click", () => {
+    const msg = $("importMsg"), text = $("importArea").value.trim();
+    const show = (cls, text2) => { msg.className = "set-msg " + cls; msg.textContent = text2; };
+    if(!text){ show("err", "請先貼上題組 JSON。"); return; }
+    const r = importSets(text);
+    if(r.error){ show("err", r.error); return; }
+    const okMsg = `✅ 已匯入 ${r.added} 個題組、共 ${r.qcount} 題${r.skipped ? "，略過 " + r.skipped + " 筆無效資料" : ""}。`;
+    renderSetup();
+    const msg2 = $("importMsg"); msg2.className = "set-msg ok"; msg2.textContent = okMsg;
+  });
+  $("sampleBtn").addEventListener("click", () => {
+    $("importArea").value = JSON.stringify({ lists: [
+      { name: "四的乘法", questions: [["4","2"],["4","5"],["4","7"],["10","4"]] },
+      { name: "混合挑戰", questions: ["6×7", "8×3", ["9","4"]] },
+    ]}, null, 2);
+    sfx.click();
+  });
+  $("setList").addEventListener("click", (e) => {
+    const use = e.target.closest("[data-use]"), del = e.target.closest("[data-del]");
+    if(use){
+      state.activeSetId = use.dataset.use; state.mode = "set";
+      sfx.click(); save(); renderSetup(); return;
+    }
+    if(del){
+      const id = del.dataset.del;
+      customSets = customSets.filter(s => s.id !== id);
+      if(state.activeSetId === id) state.activeSetId = null;
+      saveSets(); save(); sfx.click(); renderSetup();
+    }
+  });
+  renderSetList();
   $("startBtn").addEventListener("click", startGame);
+}
+function renderSetList(){
+  const box = $("setList"); if(!box) return;
+  if(!customSets.length){
+    box.innerHTML = `<p class="set-help">仲未有任何自訂題組。貼上 JSON 匯入；每題係 <code>["每份數量","份數"]</code>，例如 <code>["4","2"]</code> 即 4 × 2（2 個 4）。</p>`;
+    return;
+  }
+  box.innerHTML = customSets.map(s => `
+    <div class="set-item ${state.activeSetId === s.id ? "on" : ""}">
+      <span class="sname">${escapeHtml(s.name)}</span>
+      <span class="scount">${s.questions.length} 題</span>
+      <button class="btn small ${state.activeSetId === s.id ? "" : "blue"}" data-use="${s.id}">${state.activeSetId === s.id ? "✓ 使用中" : "選用"}</button>
+      <button class="btn small ghost" data-del="${s.id}">刪除</button>
+    </div>`).join("");
 }
 function updateCount(){
   const btn = $("startBtn"), note = $("countNote");
+  if(state.mode === "set"){
+    const s = currentSet();
+    if(!s){
+      btn.disabled = true; note.textContent = "自訂題組模式：先匯入並選用一個題組。";
+    }else{
+      btn.disabled = false;
+      note.textContent = `題組「${s.name}」· 共 ${s.questions.length} 題`;
+    }
+    return;
+  }
   if(state.tables.length === 0){
     btn.disabled = true; note.textContent = "至少揀一個乘數先開得波！";
   }else{
@@ -324,11 +484,15 @@ const TEAMS = {
 };
 let game = null;
 function startGame(){
-  if(!state.tables.length) return;
+  if(state.mode === "set" && !currentSet()) return;
+  if(state.mode !== "set" && !state.tables.length) return;
   game = {pos:0, ended:false, left:{right:0,wrong:0,streak:0,mistakes:[]}, right:{right:0,wrong:0,streak:0,mistakes:[]}};
   document.title = "乘數拔河｜雙人即時對決";
+  const sourceChip = (state.mode === "set" && currentSet())
+    ? `<span class="chip">📚 題組「${escapeHtml(currentSet().name)}」</span>`
+    : `<span class="chip">乘數 ${state.tables.slice().sort((a,b)=>a-b).join("、")}</span>`;
   screen.innerHTML = `
-    <div class="hud"><span class="chip hot">⚡ 雙人即時對決</span><span class="chip">拉到自己一邊 ${state.target} 格就贏</span><span class="chip" id="scoreChip"></span></div>
+    <div class="hud"><span class="chip hot">⚡ 雙人即時對決</span>${sourceChip}<span class="chip">拉到自己一邊 ${state.target} 格就贏</span><span class="chip" id="scoreChip"></span></div>
     <div class="arena"><div class="track">
       <div class="goal left"></div><div class="goal right"></div><div class="rope"></div>
       <div class="flag" id="flag" style="left:50%"><div class="cloth">🏆</div><div class="pole"></div></div>
@@ -359,10 +523,25 @@ function drawRope(){
 }
 function nextQuestion(side){
   const p=game[side], other=game[side==="left"?"right":"left"].q;
-  const candidates=state.tables.flatMap(m=>Array.from({length:10},(_,i)=>({a:i+1,m})))
-    .filter(q=>(!other || q.a!==other.a || q.m!==other.m) && (!p.q || q.a!==p.q.a || q.m!==p.q.m));
-  const chosen=candidates[randInt(0,candidates.length-1)];
-  const q=makeQuestion([chosen.m], chosen.a);
+  let q;
+  if(state.mode === "set"){
+    const s = currentSet();
+    let pool = s ? s.questions.filter(x=>(!other || x.a!==other.a || x.m!==other.m) && (!p.q || x.a!==p.q.a || x.m!==p.q.m)) : [];
+    if(!pool.length && s) pool = s.questions.filter(x=>!other || x.a!==other.a || x.m!==other.m);
+    if(!pool.length && s) pool = s.questions;
+    if(!pool.length){
+      const m = state.tables[Math.floor(Math.random() * state.tables.length)] || 2;
+      q = makeQuestion([m], randInt(1, 10));
+    }else{
+      const c = pool[randInt(0, pool.length-1)];
+      q = makeQuestion([c.m], c.a);
+    }
+  }else{
+    const candidates=state.tables.flatMap(m=>Array.from({length:10},(_,i)=>({a:i+1,m})))
+      .filter(q=>(!other || q.a!==other.a || q.m!==other.m) && (!p.q || q.a!==p.q.a || q.m!==p.q.m));
+    const chosen=candidates[randInt(0,candidates.length-1)];
+    q=makeQuestion([chosen.m], chosen.a);
+  }
   p.q=q; p.id=(p.id||0)+1;
   $("q-"+side).textContent=`${q.a} × ${q.m} = ?`;
   $("meaning-"+side).textContent=`${q.m} 個 ${q.a}，一共有幾多？`;
